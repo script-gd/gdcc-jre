@@ -1,28 +1,35 @@
-# GDCC JRE 1.0.0
+# GDCC JRE 1.0.1
 
-Initial standalone release of the JavaBeans-only `java.desktop` runtime.
+This release adds native **macOS x64** and **Windows ARM64** builds and verifies
+**Ubuntu 20.04 and later** compatibility for both Linux architectures.
 
-- Based on Eclipse Temurin OpenJDK **25.0.2+10**, HotSpot.
-- Native builds for **Windows x64, Linux x64, Linux aarch64, macOS aarch64**.
-- Retains 230 JavaBeans/support classes in a reduced `java.desktop` module.
-- Includes `java.base`, `java.desktop`, `java.logging`, `java.xml`, `jdk.httpserver`.
-- No launcher renaming, icon replacement, or runtime branding changes.
-- Each archive is extracted to a path with spaces and verified on its native OS.
-- Tests exercise JavaBeans, original FreeMarker 2.3.34, Swing tree types, XML,
-  logging, HTTP loopback, and an FFM native downcall; compare with the full JDK.
+| Platform | x64 | ARM64 |
+| --- | --- | --- |
+| Linux | `linux-x64.tar.gz` | `linux-aarch64.tar.gz` |
+| macOS | `macos-x64.tar.gz` | `macos-aarch64.tar.gz` |
+| Windows | `windows-x64.zip` | `windows-aarch64.zip` |
 
-Extract the platform archive and use `<extracted-directory>/jre/bin/java`
-(`java.exe` on Windows). The gdcc application is not included.
+Choose the file beginning with `gdcc-jre-1.0.1-` and ending in the suffix above.
+Extract it and run `jre/bin/java` (`java.exe` on Windows). The gdcc application
+is distributed separately.
 
-`SHA256SUMS` covers the four binary archives and the matching upstream source
-archive. Repository sources and build instructions are available at tag `1.0.0`.
-Each binary includes upstream legal notices, modification notices, the reduced
-descriptor, a class list, and build provenance.
+## Compatibility and verification
 
-This is a **modified, subset runtime**, not a full `java.desktop` replacement or
-a TCK-certified/vendor-supported Java SE distribution. GUI, GUI property editors,
-and bean persistence paths are outside its supported scope. Linux is tested on
-Ubuntu 24.04; broader compatibility is not claimed.
+- Both Linux archives run the Java probe on Ubuntu 24.04 and in a native
+  Ubuntu 20.04 container. CI rejects any ELF dependency on glibc symbols
+  newer than 2.31. The highest version observed in both images was 2.17.
+- Windows ARM64 uses BellSoft Liberica OpenJDK 25.0.2+12. The other five
+  builds use Eclipse Temurin OpenJDK 25.0.2+10.
+- Each archive is tested after extraction to a path containing spaces.
+  The probe compares JavaBeans, FreeMarker 2.3.34, Swing tree types, XML,
+  logging, HTTP loopback and an FFM native call against the full JDK.
 
-The distribution version `1.0.0` is independent of the Java version. The pinned
-JDK is the research baseline, not a recommendation to defer security updates.
+The image retains 230 classes in a reduced `java.desktop` alongside `java.base`,
+`java.logging`, `java.xml` and `jdk.httpserver`. GUI, GUI property editors and
+bean persistence are outside the supported scope. This modified runtime has no
+TCK certification or vendor support. The JDK versions are pinned for
+reproducibility. Review current Java security updates before production use.
+
+`SHA256SUMS` covers the six binaries and both upstream source archives.
+Each binary includes notices, a class list, the reduced module descriptor and
+build provenance. The build scripts and instructions are at tag `1.0.1`.
