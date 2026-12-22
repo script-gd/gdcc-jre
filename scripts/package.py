@@ -11,13 +11,16 @@ import re
 import shutil
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 
 import build
 
 PLATFORMS = {key: key.replace("-x86_64", "-x64") for key in build.JMOD_ASSETS}
-FREEMARKER_URL = "https://repo.maven.apache.org/maven2/org/freemarker/freemarker/2.3.34/freemarker-2.3.34.jar"
+FREEMARKER_PATH = "/maven2/org/freemarker/freemarker/2.3.34/freemarker-2.3.34.jar"
+MAVEN_CENTRAL = "https://repo.maven.apache.org"
+MAVEN_MIRROR = "https://maven-central.storage-download.googleapis.com"
 FREEMARKER_SHA256 = "9a9fb91cd64199232eb1ca9766148a5d30ef8944be5fac051018f96c70c8f6a3"
 JAVA_FLAGS = ["--enable-native-access=ALL-UNNAMED", "--illegal-native-access=deny"]
 
@@ -33,13 +36,30 @@ def archive_name(version: str, platform: str) -> str:
     return f"gdcc-jre-{version}-{platform}{suffix}"
 
 
-def runtime_smoke(jdk: Path, image: Path, work: Path, test_ubuntu: bool) -> dict:
-    jar = work / "freemarker-2.3.34.jar"
-    request = urllib.request.Request(FREEMARKER_URL, headers={"User-Agent": "gdcc-jre/1.0"})
-    with urllib.request.urlopen(request, timeout=120) as response, jar.open("wb") as target:
+def download_freemarker(jar: Path) -> str:
+    def fetch(url):
+        request = urllib.request.Request(url, headers={"User-Agent": "gdcc-jre/1.0"})
+        return urllib.request.urlopen(request, timeout=120)
+
+    url = MAVEN_CENTRAL + FREEMARKER_PATH
+    try:
+        response = fetch(url)
+    except urllib.error.HTTPError as error:
+        if error.code != 429 and error.code < 500:
+            raise
+        print(f"Maven Central returned {error.code}, trying its Google Cloud mirror", flush=True)
+        url = MAVEN_MIRROR + FREEMARKER_PATH
+        response = fetch(url)
+    with response, jar.open("wb") as target:
         shutil.copyfileobj(response, target)
     if build.digest(jar) != FREEMARKER_SHA256:
         raise RuntimeError("FreeMarker SHA-256 mismatch")
+    return url
+
+
+def runtime_smoke(jdk: Path, image: Path, work: Path, test_ubuntu: bool) -> dict:
+    jar = work / "freemarker-2.3.34.jar"
+    freemarker_url = download_freemarker(jar)
     classes = work / "runtime-smoke-classes"
     build.run([build.tool(jdk, "javac"), "-cp", jar, "-d", classes,
                build.ROOT / "probes" / "RuntimeSmoke.java"])
@@ -60,7 +80,7 @@ def runtime_smoke(jdk: Path, image: Path, work: Path, test_ubuntu: bool) -> dict
         outputs.append(markers[0])
     if len(set(outputs)) != 1:
         raise RuntimeError("relocated runtime output differs from upstream JDK")
-    return {"result": outputs[1], "freemarker_url": FREEMARKER_URL,
+    return {"result": outputs[1], "freemarker_url": freemarker_url,
             "freemarker_sha256": FREEMARKER_SHA256, "baseline_equal": True,
             "ubuntu_20_04": test_ubuntu}
 

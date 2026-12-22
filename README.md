@@ -14,9 +14,11 @@ with.
 
 ## Baseline
 
-- Upstream runtime: Eclipse Temurin OpenJDK 25 (HotSpot), version `25.0.2+10`.
-- CI pin: `actions/setup-java` with `distribution: temurin` and
-  `java-version: '25.0.2+10.0.LTS'`.
+- OpenJDK 25.0.2 (HotSpot) on six native targets. Five use Eclipse Temurin
+  `25.0.2+10` with the matching JMODs. Windows ARM64 uses BellSoft Liberica
+  Standard JDK `25.0.2+12` because this Temurin release has no Windows ARM64 build.
+- The build verifies the SHA-256 of each JMOD archive or, for Windows ARM64,
+  the complete JDK ZIP containing the tools and JMODs.
 - Linked modules: `java.base`, `java.desktop`, `java.logging`, `java.xml`,
   `jdk.httpserver`.
 - The rebuilt `java.desktop` keeps its original module name but contains only
@@ -65,19 +67,21 @@ rerun in this repository yet. Do not assume it has.
 The build script is `scripts/build.py` (a standalone extraction of
 `beans-runtime.py` from the research repository):
 
-Requirements: Python **3.12 or later**, the native-platform pinned Temurin JDK,
-and network access to GitHub (JMODs) and Maven Central (packaging smoke test).
-There are no third-party Python dependencies. Build on the target OS and CPU.
+Use Python **3.12 or later** on the target OS and CPU. The scripts download
+inputs from GitHub and the test JAR from Maven Central. There are no third-party
+Python dependencies. Linux builds need GNU `readelf` (binutils).
+
+On all targets except Windows ARM64, set `JAVA_HOME` to Temurin `25.0.2+10`
+or supply `--jdk` to both build and package commands. CI uses
+`actions/setup-java` with `java-version: '25.0.2+10.0.LTS'`.
+On Windows ARM64 the build extracts the pinned Liberica JDK to
+`<out>/jdk` and the packaging step reuses it automatically.
 
 ```sh
-python3 scripts/build.py --jdk /path/to/temurin-25.0.2+10 --out build/local --negative-test
+python3 scripts/build.py --out build/local --negative-test
 ```
 
-- `--jdk` defaults to `JAVA_HOME`.
-- `--out` must not already exist; the build refuses to overwrite output.
-- The JDK must be the pinned Temurin `25.0.2+10`. The matching platform JMOD
-  archive is downloaded and SHA-256 verified. The host must be one of the
-  supported platforms.
+- `--out` must point to a new directory.
 - `--negative-test` additionally builds a differently named module and asserts
   that the boot layer refuses it.
 
@@ -95,51 +99,46 @@ build/local/original/       unmodified java.desktop.jmod and its descriptor
 The packaging script is `scripts/package.py`:
 
 ```sh
-python3 scripts/package.py --build-dir build/local --version 1.0.0 --output dist
+python3 scripts/package.py --build-dir build/local --version 1.0.1 --output dist
 ```
 
 - `--build-dir` points at the directory produced by `scripts/build.py`.
 - `--version` is the distribution version used in the archive names.
-- The script defaults to `JAVA_HOME` where a JDK is needed.
+- On Linux, add `--test-ubuntu-20-04` to repeat the extracted runtime test
+  inside a native `ubuntu:20.04` Docker container. CI requires this for release.
 - Output archives and `SHA256SUMS` are written under `--output`.
 - Before publishing a package, it is extracted into a path containing spaces.
   Its module/class set is checked, and the original FreeMarker 2.3.34, JavaBeans,
   Swing tree types, XML, logging, HTTP loopback and an FFM native downcall are
   exercised against both the relocated image and the full JDK. The test-only
   FreeMarker JAR is SHA-256 pinned and is not included in the runtime package.
+  On a rate limit or server error the script uses the Google Cloud mirror of
+  Maven Central and verifies the same digest.
 
 ## CI and releases
 
 CI builds each platform on a native GitHub-hosted runner (no cross-compilation),
 then packages and uploads the artifacts:
 
-| Platform        | Runner              | Archive                          |
-| --------------- | ------------------- | -------------------------------- |
-| windows-x64     | windows-2025        | `gdcc-jre-<v>-windows-x64.zip`   |
-| linux-x64       | ubuntu-24.04        | `gdcc-jre-<v>-linux-x64.tar.gz`  |
-| linux-aarch64   | ubuntu-24.04-arm    | `gdcc-jre-<v>-linux-aarch64.tar.gz` |
-| macos-aarch64   | macos-15            | `gdcc-jre-<v>-macos-aarch64.tar.gz` |
+| Platform | Runner | Archive |
+| --- | --- | --- |
+| windows-x64 | windows-2025 | `gdcc-jre-<v>-windows-x64.zip` |
+| windows-aarch64 | windows-11-arm | `gdcc-jre-<v>-windows-aarch64.zip` |
+| linux-x64 | ubuntu-24.04 | `gdcc-jre-<v>-linux-x64.tar.gz` |
+| linux-aarch64 | ubuntu-24.04-arm | `gdcc-jre-<v>-linux-aarch64.tar.gz` |
+| macos-x64 | macos-15-intel | `gdcc-jre-<v>-macos-x64.tar.gz` |
+| macos-aarch64 | macos-15 | `gdcc-jre-<v>-macos-aarch64.tar.gz` |
 
-Release `1.0.0` contains exactly:
+For release `1.0.1`, replace `<v>` with `1.0.1`. The distribution version is
+independent of the Java version. The release also includes both source archives
+listed below and `SHA256SUMS` covering all eight archives.
 
-```text
-gdcc-jre-1.0.0-windows-x64.zip
-gdcc-jre-1.0.0-linux-x64.tar.gz
-gdcc-jre-1.0.0-linux-aarch64.tar.gz
-gdcc-jre-1.0.0-macos-aarch64.tar.gz
-SHA256SUMS
-OpenJDK25U-jdk-sources_25.0.2_10.tar.gz
-```
-
-The tag `1.0.0` is the version of this distribution and its tooling, not the
-Java version. The bundled runtime remains OpenJDK 25 (Temurin `25.0.2+10`).
-
-Pushes and pull requests build and test without publishing. Pushing a plain
-`MAJOR.MINOR.PATCH` tag builds all four targets again; only after every build
-passes does the release job recheck archive hashes, download and verify the
-matching upstream source, and publish the GitHub release. Reproducibility here
-means pinned inputs and documented build steps, not byte-identical archives:
-archive and JMOD timestamps can differ between builds.
+Pull requests, manual runs and ordinary pushes to main only build and test.
+To publish, push a plain `MAJOR.MINOR.PATCH` tag or push a commit to main whose
+entire message is `release: 1.0.1` (use the current workflow version). The latter
+creates the tag at the tested commit. Both paths require all six builds to pass,
+then recheck package metadata, archive hashes and matching upstream sources
+before publication. Inputs are pinned but archive and JMOD timestamps may vary.
 
 POSIX platforms use `.tar.gz` to preserve the executable bit and symlinks (for
 example the macOS `legal/` notices); Windows uses `.zip`.
@@ -161,25 +160,28 @@ the runtime image itself does not require them.
 
 ## Platform caveats
 
-- Linux artifacts are produced and tested on Ubuntu 24.04. Wider Linux
-  libc/distribution compatibility is not assumed until tested.
-- Windows x64 is only asserted for the CI configuration that builds it; no
-  MSVC, MinGW or libc assumptions beyond that runner are made.
-- aarch64 artifacts are built and tested on native ARM64 CI runners, not under
-  emulation.
+- Both Linux builds target Ubuntu 20.04 and later. The native code comes
+  from the upstream JMODs. The build checks every ELF file with `readelf`
+  and rejects GLIBC symbol requirements above 2.31. The highest required
+  version is recorded in `provenance.json`. CI runs the same Java probe on
+  Ubuntu 24.04 and in an Ubuntu 20.04 user space on the runner's kernel.
+- Both Windows builds use native runners. ARM64 targets use native ARM64
+  toolchains on all three operating systems.
 
 ## Corresponding source
 
-- Upstream runtime source: the matching Adoptium/Temurin release
-  `jdk-25.0.2%2B10`
-  (https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.2%2B10).
-- The release ships the upstream OpenJDK source archive
-  `OpenJDK25U-jdk-sources_25.0.2_10.tar.gz`
-  (SHA-256 `4f2df6cdf3870adb23ca71d162dec9238e71834785c81cbd393579aa18cdd045`).
+The release includes the following upstream archives with pinned SHA-256 values.
+
+- [Eclipse Temurin 25.0.2+10](https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.2%2B10)
+  for Linux, macOS and Windows x64, `OpenJDK25U-jdk-sources_25.0.2_10.tar.gz`
+  (`4f2df6cdf3870adb23ca71d162dec9238e71834785c81cbd393579aa18cdd045`).
+- [BellSoft Liberica 25.0.2+12](https://github.com/bell-sw/Liberica/releases/tag/25.0.2%2B12)
+  for Windows ARM64, `bellsoft-jdk25.0.2+12-src.tar.gz`
+  (`a9d26c39cfcf70a370565d9338ad5b6385045332a492938ee7e5eb633ea09c6b`).
 - The scripts, module descriptor and exact steps needed to reproduce the
   modified runtime are in this repository under the matching release tag.
 
-The pinned `25.0.2+10` is a reproducibility baseline for this research, not a
+The pinned Java 25.0.2 builds provide a reproducibility baseline for this research, not a
 recommendation to stay on an old security update. Move to a maintained Java 25
 patch level and re-validate before production use.
 

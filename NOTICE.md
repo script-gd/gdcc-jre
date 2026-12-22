@@ -1,7 +1,8 @@
 # NOTICE
 
 This repository builds and distributes a modified OpenJDK runtime image derived
-from Eclipse Temurin OpenJDK 25 (`25.0.2+10`). This file summarizes the
+from Eclipse Temurin OpenJDK 25 (`25.0.2+10`) or, on Windows ARM64, BellSoft
+Liberica JDK 25 (`25.0.2+12`). This file summarizes the
 modifications and the applicable notices. It is not a legal opinion and makes no
 guarantee of legal fitness.
 
@@ -82,11 +83,14 @@ The complete corresponding source for the upstream runtime, and the scripts,
 descriptor and instructions needed to reproduce the modified image, are
 available as follows:
 
-- Upstream release:
+- Eclipse Temurin (Linux, macOS and Windows x64):
   https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.2%2B10
-- Upstream source archive shipped with releases:
   `OpenJDK25U-jdk-sources_25.0.2_10.tar.gz`
   (SHA-256 `4f2df6cdf3870adb23ca71d162dec9238e71834785c81cbd393579aa18cdd045`)
+- BellSoft Liberica (Windows ARM64):
+  https://github.com/bell-sw/Liberica/releases/tag/25.0.2%2B12
+  `bellsoft-jdk25.0.2+12-src.tar.gz`
+  (SHA-256 `a9d26c39cfcf70a370565d9338ad5b6385045332a492938ee7e5eb633ea09c6b`)
 - This repository at the matching release tag, together with
   `scripts/build.py`, `scripts/package.py` and the module descriptor.
 
