@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Classpath-exception-2.0
-"""Build a pruned, JavaBeans-only java.desktop runtime from the matching Temurin JMODs.
+"""Build a pruned, JavaBeans-only java.desktop runtime from pinned OpenJDK JMODs.
 gdcc only needs java.desktop for FreeMarker's JavaBean introspection, but the module
 bundles AWT/Swing/ImageIO/Sound/Print and their native libraries. This tool rebuilds it
 from the original JDK bytecode, keeping java/beans/**, com/sun/beans/** and
@@ -8,7 +8,7 @@ javax/swing/{SwingContainer.class, tree/TreeNode.class, tree/TreePath.class}.
 The java.desktop name is kept because java.base grants jdk.internal.access and
 sun.reflect.generics.reflectiveObjects only to it, and ModuleLoaderMap maps it to a
 built-in loader; a differently named module lands on the application loader, which cannot
-define java.* packages (see --negative-test). The pinned Temurin jmods archive is placed on
+define java.* packages (see --negative-test). The pinned JMOD archive is placed on
 jlink's module path so the custom java.desktop shadows the original; java.base's
 ModuleHashes binding is stripped from a copy so jlink accepts the rebuilt module. Nothing
 in the installed JDK is modified, and --out must not already exist.
@@ -33,23 +33,56 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+from urllib.parse import quote
 import zipfile
 from pathlib import Path
+from typing import NamedTuple
 if sys.version_info < (3, 12):
     raise SystemExit("Python 3.12 or later is required (including fixed tar extraction filters)")
 ROOT = Path(__file__).resolve().parent.parent
 MODULE_INFO = ROOT / "probes" / "beans-module" / "module-info.java"
 PINNED_JAVA_VERSION = "25.0.2"
-PINNED_RELEASE = "25.0.2+10"
-PINNED_IMPLEMENTOR = "Eclipse Adoptium"
-RELEASE_BASE = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.2%2B10/"
+MAX_GLIBC = (2, 31)  # Ubuntu 20.04
+
+
+class Distribution(NamedTuple):
+    implementor: str
+    release: str
+    base_url: str
+    source: str
+    source_sha256: str
+
+
+TEMURIN = Distribution(
+    "Eclipse Adoptium", "25.0.2+10",
+    "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.2%2B10/",
+    "OpenJDK25U-jdk-sources_25.0.2_10.tar.gz",
+    "4f2df6cdf3870adb23ca71d162dec9238e71834785c81cbd393579aa18cdd045",
+)
+LIBERICA = Distribution(
+    "BellSoft", "25.0.2+12",
+    "https://github.com/bell-sw/Liberica/releases/download/25.0.2%2B12/",
+    "bellsoft-jdk25.0.2+12-src.tar.gz",
+    "a9d26c39cfcf70a370565d9338ad5b6385045332a492938ee7e5eb633ea09c6b",
+)
+
+
+def distribution(platform: str) -> Distribution:
+    return LIBERICA if platform == "windows-aarch64" else TEMURIN
+
+
 JMOD_ASSETS = {
     "linux-x86_64": ("OpenJDK25U-jmods_x64_linux_hotspot_25.0.2_10.tar.gz",
                      "6bb76a10192a53f2a0db8b846f1d1ff0fafa77dff95db95d8c9e0fd4c6f95f62"),
     "linux-aarch64": ("OpenJDK25U-jmods_aarch64_linux_hotspot_25.0.2_10.tar.gz",
                       "3190e058e670102dc9743004fca53ef261643d3218e2201f0e37dcabcf1253b8"),
+    "macos-x86_64": ("OpenJDK25U-jmods_x64_mac_hotspot_25.0.2_10.tar.gz",
+                     "a31152dfb2b098a6322610cabf263207eb37500db06e7aeda6eea3e3c5387239"),
     "macos-aarch64": ("OpenJDK25U-jmods_aarch64_mac_hotspot_25.0.2_10.tar.gz",
                       "011b925f73d77f113ba3db9f50dd4a04fc631f65097a6def9a23addaa14664a2"),
+    # Temurin does not publish Windows ARM64. Use the JMODs and tools from one JDK.
+    "windows-aarch64": ("bellsoft-jdk25.0.2+12-windows-aarch64.zip",
+                        "db682beab88c4f186f05f558a2cfc08cf7b672eb5675f34bb2e7ec2b7504c275"),
     "windows-x86_64": ("OpenJDK25U-jmods_x64_windows_hotspot_25.0.2_10.zip",
                        "a28a3c75911d8f5a02571e46a1859aec2e172a4829bf6e9a89715c882a853d77"),
 }
@@ -122,14 +155,21 @@ def pinned_java_version(jdk: Path) -> str:
     def field(name):
         found = re.search(rf'^{name}="([^"]*)"', release, re.M)
         return found.group(1) if found else ""
-    checks = [("JAVA_VERSION", PINNED_JAVA_VERSION), ("SEMANTIC_VERSION", PINNED_RELEASE),
-              ("IMPLEMENTOR", PINNED_IMPLEMENTOR), ("OS_ARCH", host_arch())]
+    upstream = distribution(platform_key())
+    checks = [("JAVA_VERSION", PINNED_JAVA_VERSION), ("IMPLEMENTOR", upstream.implementor),
+              ("OS_ARCH", host_arch())]
+    if upstream == LIBERICA:
+        checks.append(("JAVA_RUNTIME_VERSION", upstream.release))
+    else:
+        checks.append(("SEMANTIC_VERSION", upstream.release))
     for name, expected in checks:
         actual = field(name)
+        if name == "JAVA_RUNTIME_VERSION":
+            actual = actual.split("-", 1)[0]  # Allow the vendor's -LTS suffix.
         if actual != expected:
             raise RuntimeError(f"JDK release {name}={actual!r} != required {expected!r}")
     return PINNED_JAVA_VERSION
-def download_verified(asset: str, sha256: str, cache_dir: Path) -> Path:
+def download_verified(upstream: Distribution, asset: str, sha256: str, cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     destination = cache_dir / asset
     if destination.exists() and digest(destination) == sha256:
@@ -138,8 +178,9 @@ def download_verified(asset: str, sha256: str, cache_dir: Path) -> Path:
     if destination.exists():
         destination.unlink()
     part = destination.with_name(destination.name + ".part")
-    print(f"downloading {RELEASE_BASE + asset}", flush=True)
-    request = urllib.request.Request(RELEASE_BASE + asset, headers={"User-Agent": "beans-runtime/1.0"})
+    url = upstream.base_url + quote(asset)
+    print(f"downloading {url}", flush=True)
+    request = urllib.request.Request(url, headers={"User-Agent": "beans-runtime/1.0"})
     with urllib.request.urlopen(request, timeout=900) as response, part.open("wb") as target:
         shutil.copyfileobj(response, target, 1024 * 1024)
     if digest(part) != sha256:
@@ -162,7 +203,7 @@ def extract_archive(archive: Path, destination: Path) -> None:
             bundle.extractall(destination, filter="data")
 def ensure_jmods(cache_dir: Path, platform: str, work: Path) -> tuple[Path, Path]:
     asset, sha256 = JMOD_ASSETS[platform]
-    archive = download_verified(asset, sha256, cache_dir)
+    archive = download_verified(distribution(platform), asset, sha256, cache_dir)
     extracted = work / "jmods"
     if extracted.exists():
         shutil.rmtree(extracted)
@@ -286,6 +327,34 @@ def image_classes(jdk: Path, image: Path) -> list[str]:
     listing = run([tool(jdk, "jimage"), "list", image / "lib" / "modules"]).stdout
     return [line.strip() for line in listing.splitlines()
             if re.match(r"\s+(java/beans|com/sun/beans|javax/swing)/", line)]
+
+
+def verify_glibc(image: Path) -> str:
+    # jlink copies prebuilt native code. The runner's own libc says nothing
+    # about which symbols those launchers and libraries actually need.
+    highest = ()
+    for path in image.rglob("*"):
+        if not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                continue
+        info = subprocess.check_output(["readelf", "--wide", "--version-info", path],
+                                       env={**os.environ, "LC_ALL": "C"}, text=True)
+        for version in re.findall(r"Name: GLIBC_(\S+)", info):
+            if not re.fullmatch(r"\d+(?:\.\d+)+", version):
+                raise RuntimeError(f"{path} requires unrecognized GLIBC_{version}")
+            required = tuple(map(int, version.split(".")))
+            if required > MAX_GLIBC:
+                raise RuntimeError(f"{path} requires GLIBC_{version}, too new for Ubuntu 20.04")
+            highest = max(highest, required)
+    if not highest:
+        raise RuntimeError("no GLIBC symbol requirements found in Linux image")
+    version = ".".join(map(str, highest))
+    print(f"GLIBC_MAX::{version}", flush=True)
+    return version
+
+
 def verify(jdk: Path, image: Path, expected_classes: set[str]) -> dict:
     java = tool(image, "java")
     describe = run([java, "--describe-module", "java.desktop"]).stdout
@@ -311,8 +380,11 @@ def verify(jdk: Path, image: Path, expected_classes: set[str]) -> dict:
         missing = sorted(expected_classes - set(classes))
         extra = sorted(set(classes) - expected_classes)
         raise RuntimeError(f"retained desktop classes mismatch: missing={missing[:8]} extra={extra[:8]}")
-    return {"describe_module": describe.splitlines(), "modules": sorted(modules),
-            "java_desktop_class_count": len(classes), "gui_native_libs": "none", "javac_absent": True}
+    result = {"describe_module": describe.splitlines(), "modules": sorted(modules),
+              "java_desktop_class_count": len(classes), "gui_native_libs": "none", "javac_absent": True}
+    if sys.platform == "linux":
+        result["max_glibc_required"] = verify_glibc(image)
+    return result
 def smoke_test(jdk: Path, image: Path, work: Path) -> str:
     source = work / "BeansSmoke.java"
     source.write_text(SMOKE_SOURCE, encoding="utf-8")
@@ -342,21 +414,38 @@ def negative_test(jdk: Path, jmods_dir: Path, classes: Path, work: Path) -> str:
     if result.returncode == 0 or "prohibited package name" not in lowered or "boot layer" not in lowered:
         raise RuntimeError("negative test failed for an unexpected reason")
     return result.stdout.strip()
+
+
+def jdk_path(out: Path, explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit).resolve()
+    if platform_key() == "windows-aarch64":
+        return out / "jdk"
+    if not os.environ.get("JAVA_HOME"):
+        raise RuntimeError("--jdk or JAVA_HOME is required")
+    return Path(os.environ["JAVA_HOME"]).resolve()
+
+
 def build(args) -> None:
     platform = platform_key()
     out = Path(args.out).resolve()
     if out.exists():
         raise RuntimeError(f"output already exists; choose another --out: {out}")
-    jdk = Path(args.jdk).resolve()
+    upstream = distribution(platform)
+    work = out / ".work"
+    jdk = jdk_path(out, args.jdk)
+    if platform == "windows-aarch64":
+        # Keep the verified toolchain available for the relocated archive test.
+        archive, jmods_dir = ensure_jmods(Path(args.cache_dir), platform, work)
+        jmods_dir.parent.rename(out / "jdk")
+        jmods_dir = out / "jdk" / "jmods"
     if not tool(jdk, "javac").is_file():
         raise RuntimeError(f"--jdk is not a JDK (no javac): {jdk}")
     java_version = pinned_java_version(jdk)
     if not MODULE_INFO.is_file():
         raise RuntimeError(f"missing module descriptor: {MODULE_INFO}")
-    out.mkdir(parents=True)
-    work = out / ".work"
-    work.mkdir()
-    archive, jmods_dir = ensure_jmods(Path(args.cache_dir), platform, work)
+    if platform != "windows-aarch64":
+        archive, jmods_dir = ensure_jmods(Path(args.cache_dir), platform, work)
     version = re.search(r"@(.+)$", run([tool(jdk, "jmod"), "describe",
                           jmods_dir / "java.desktop.jmod"]).stdout.splitlines()[0]).group(1)
     if version != java_version:
@@ -398,11 +487,11 @@ def build(args) -> None:
     verification = verify(jdk, image, expected_classes)
     results = {
         "platform": platform, "jdk": str(jdk), "java_version": java_version,
-        "temurin_release": PINNED_RELEASE,
+        "jdk_implementor": upstream.implementor, "jdk_version": upstream.release,
         "jdk_release": (jdk / "release").read_text(encoding="utf-8"),
         "build_sources": {"scripts/build.py": digest(Path(__file__)),
                           "probes/beans-module/module-info.java": digest(MODULE_INFO)},
-        "jmod_asset": {"url": RELEASE_BASE + JMOD_ASSETS[platform][0],
+        "jmod_asset": {"url": upstream.base_url + quote(JMOD_ASSETS[platform][0]),
                        "sha256": JMOD_ASSETS[platform][1], "bytes": archive.stat().st_size},
         "module_version": version, "linked_modules": LINK_MODULES,
         "java_desktop": {"pruned_sha256": digest(pruned), "pruned_bytes": pruned.stat().st_size,
@@ -426,15 +515,12 @@ def build(args) -> None:
     print("BEANS_RUNTIME_PASS::" + platform, flush=True)
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--jdk", default=os.environ.get("JAVA_HOME"),
-                        help="pinned Temurin 25.0.2+10 JDK (defaults to JAVA_HOME)")
+    parser.add_argument("--jdk", help="pinned JDK (defaults to bundled JDK on Windows ARM64, else JAVA_HOME)")
     parser.add_argument("--out", type=Path, default=None,
                         help="output directory; must not exist (default build/<platform>)")
     parser.add_argument("--cache-dir", type=Path, default=ROOT / "tools/jmods-cache")
     parser.add_argument("--negative-test", action="store_true")
     args = parser.parse_args()
-    if not args.jdk:
-        parser.error("--jdk or JAVA_HOME is required")
     if args.out is None:
         args.out = ROOT / "build" / platform_key()
     build(args)

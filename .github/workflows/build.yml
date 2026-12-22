@@ -9,19 +9,21 @@ on:
     inputs:
       version:
         description: Distribution version (MAJOR.MINOR.PATCH)
-        default: '1.0.0'
+        default: '1.0.1'
         required: true
 
 permissions:
   contents: read
 
 env:
-  DIST_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.0.0' }}
+  DIST_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.0.1' }}
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
   build:
     name: Build (${{ matrix.platform }})
+    outputs:
+      version: ${{ env.DIST_VERSION }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,12 +31,18 @@ jobs:
           - os: windows-2025
             platform: windows-x64
             architecture: x64
+          - os: windows-11-arm
+            platform: windows-aarch64
+            architecture: aarch64
           - os: ubuntu-24.04
             platform: linux-x64
             architecture: x64
           - os: ubuntu-24.04-arm
             platform: linux-aarch64
             architecture: aarch64
+          - os: macos-15-intel
+            platform: macos-x64
+            architecture: x64
           - os: macos-15
             platform: macos-aarch64
             architecture: aarch64
@@ -45,7 +53,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+      # On Windows ARM64 build.py obtains both tools and JMODs from the pinned Liberica ZIP.
       - uses: actions/setup-java@v5
+        if: matrix.platform != 'windows-aarch64'
         with:
           distribution: temurin
           java-version: '25.0.2+10.0.LTS'
@@ -56,7 +66,9 @@ jobs:
       - name: Build and verify the pruned runtime
         run: python scripts/build.py --out build/runtime --negative-test
       - name: Package and test the extracted runtime
-        run: python scripts/package.py --build-dir build/runtime --version "$DIST_VERSION" --output dist
+        run: >-
+          python scripts/package.py --build-dir build/runtime --version "$DIST_VERSION" --output dist
+          ${{ runner.os == 'Linux' && '--test-ubuntu-20-04' || '' }}
       - uses: actions/upload-artifact@v6
         with:
           name: gdcc-jre-${{ matrix.platform }}
@@ -78,7 +90,11 @@ jobs:
 
   release:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/') && github.event_name == 'push'
+    if: >-
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/') ||
+       (github.ref == 'refs/heads/main' &&
+        github.event.head_commit.message == format('release: {0}', needs.build.outputs.version)))
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -92,8 +108,13 @@ jobs:
         with:
           pattern: gdcc-jre-*
           path: downloads
-      - name: Verify all four packages and obtain corresponding upstream source
+      - name: Verify all six packages and obtain corresponding upstream sources
         run: python scripts/release.py --artifacts downloads --version "$DIST_VERSION" --output release-assets
+      - name: Tag the tested release commit
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git tag "$DIST_VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$DIST_VERSION"
       - name: Publish verified release assets
         env:
           GH_TOKEN: ${{ github.token }}
